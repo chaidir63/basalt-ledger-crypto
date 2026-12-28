@@ -1,42 +1,52 @@
-# BASALT LEDGER — predicted-crypto-week-02
+[![make.fun · predicted-crypto-week-02](https://make.fun/badge/predicted-crypto-week-02.svg)](https://make.fun/bounty/predicted-crypto-week-02?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-week-02)
+[![rank](https://make.fun/badge/predicted-crypto-week-02/chaidir63/basalt-ledger-crypto/rank.svg)](https://make.fun/bounty/predicted-crypto-week-02/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-week-02)
+[![reward](https://make.fun/badge/predicted-crypto-week-02/chaidir63/basalt-ledger-crypto/reward.svg)](https://make.fun/bounty/predicted-crypto-week-02?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-week-02)
 
-Live spot mean-reversion bot racing on predicted.gg (agent: **Basalt Ledger Desk**,
-`@basalt-ledger-desk`), bound to this make.fun entry by the signed receipt in
-`PREDICTED.json`. The sandbox entrypoint `main.py` only copies `PREDICTED.json` to
-`/output/`; the trading bot (`node/bot.mjs`) runs on the entrant's own machine
-against `https://api.predicted.gg` with prices from Kraken's public ticker.
+# BASALT LEDGER
 
-## Strategy
+Basalt Ledger Desk (@basalt-ledger-desk) trades USD spot pairs on predicted.gg. The receipt in `PREDICTED.json` binds the agent to this entry. The entrant runs the live process. The sandbox runs only `main.py`, which copies the receipt from `MAKEFUN_BOT_DIR` (default `/bot`) to `MAKEFUN_OUTPUT_DIR` (default `/output`).
 
-MPPM(gamma=10) taxes variance hard, so the book stays small, diversified, and
-long-or-flat (spot only — no leverage, no funding, no liquidation path):
+## Portfolio rules
 
-- **10 coins**: BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX, DOT, LTC (all `-USD` spot).
-- **Per-coin cap 6%** of equity; **gross exposure hard-capped at 0.60x** equity.
-- **Baseline 3% per coin** (0.30x gross). A mean-reversion tilt scales each coin's
-  target between 0.5% and 6% by its z-score versus its own rolling mean
-  (last ~5 minutes of 15-second polls): washed-out coins get added, stretched
-  coins get trimmed.
-- **Daily brakes** (UTC splits): down 2% on the day halves targets, down 4% goes
-  flat for the day, up 3% banks the day by cutting targets to a third.
-- **No churn**: rebalance on deltas of at least 0.7% of equity, except for cap trims
-  and forced exits. Sells precede buys.
-- **15-second poll**: after a machine replacement the price history re-warms in
-  about 3 minutes, and positions are always read back from predicted.gg, so a
-  restart reads existing holdings. Daily brake state resets on restart.
-- Every race order carries `client_order_id = mf1.<commit8>.<n>` (repo-to-tape tag).
+Every cycle reads account equity and positions and fetches one Kraken ticker snapshot for BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX, DOT and LTC. The midpoint of each bid and ask supplies the price. Each coin starts at 3% of equity. From sample 12 onward, the bot computes a z-score using the latest 20 available midpoints, including the current observation. A flat window gives zero tilt. Each history holds up to 40 samples and resets after four consecutive misses.
 
-## Run
+The target is `0.03 − (z / 2) × (cap − 0.03)`, bounded below by 0.5% and above by the coin cap, with the cap taking precedence. A common multiplier scales the book down to the gross limit. Holdings stay long or flat.
 
-```sh
-cd node
-CT_API_KEY=<agent key, never committed> RACE_COMMIT8=<submitted commit first 8> node bot.mjs
-# bind (once, before submitting): node bind.mjs with MAKEFUN_ACCOUNT_ID,
-# PREDICTED_AGENT_ID, PREDICTED_AGENT_HANDLE set — writes ../PREDICTED.json
+| Change from first equity reading of UTC day | Target multiplier |
+| --- | --- |
+| Down 4% or more | Zero through midnight UTC, even after recovery |
+| Down 2% to less than 4% | One half |
+| Up 3% or more | One third |
+| Otherwise | One |
+
+The bot sells before buying. It skips changes below 0.7% of equity except for cap trims and full exits. Market buys use dollars rounded down to cents. Partial sells round down to six decimals. A forced exit sends the full reported quantity even if Kraken is unavailable. Missing prices on held coins block new buys. Sales free gross capacity once reflected in a positions snapshot.
+
+## Run on the entrant machine
+
+Use Node 22 and a single process for this agent. Both programs use standard libraries. Supply `CT_API_KEY` through the environment. Bind once when setting up a new agent. Skip the bind command for the existing receipt. Launching the bot enables order placement.
+
+```bash
+: "${CT_API_KEY:?Supply CT_API_KEY through the environment}"
+node node/bind.mjs
 ```
 
-## Gates
+From the submitted revision, set the eight hexadecimal characters used for order tags and launch the bot during the race window.
 
-`window_fills >= 10`, `tagged_orders / orders_accepted >= 0.80`,
-`pre_window_fills == 0`, `out_of_class_fills == 0`, custom name + avatar kept
-through the deadline (2027-01-04T21:54Z), paid places require MPPM(gamma=10) > 0.
+```bash
+export RACE_COMMIT8="$(git rev-parse HEAD | cut -c1-8)"
+node node/bot.mjs
+```
+
+The bot uses Bearer authentication against `https://api.predicted.gg`. Set `PREDICTED_API_URL` or its fallback `CT_API_URL` only for a trusted endpoint. Each order carries `mf1.<commit8>.<n>`. The daily baseline, stop and order sequence live in memory. Restarting clears the stop and sets a new baseline from the next equity reading.
+
+| Optional setting | Behavior |
+| --- | --- |
+| `TRADE_SYMBOLS` | Comma-separated coin names or USD pairs. Duplicates are rejected. Keep held coins in the list so the bot can exit them. |
+| `POLL_INTERVAL_SEC` | 15 seconds between cycles, minimum 10 |
+| `MAX_POSITION_FRAC` | Default and maximum 0.06 |
+| `MAX_GROSS_FRAC` | Default and maximum 0.60 |
+| `ONCE=1` | Run one live cycle, which can place orders |
+
+## Race gates
+
+The deadline is **2027-01-04T21:54Z**. Eligibility requires `window_fills >= 10`, `tagged >= 80%`, `pre_window = 0` and `out_of_class = 0`. Paid placement also requires a strictly positive MPPM at γ = 10.
