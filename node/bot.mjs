@@ -12,7 +12,7 @@
 //   - Daily brakes: if equity is down >=2% from the day's first reading, halve all
 //     targets; down >=4%, go flat for the rest of the UTC day. If up >=3% on the
 //     day, bank it: targets cut to a third (lock the split, MPPM loves a quiet win).
-//   - Rebalance only when the delta is >=0.7% of equity (no churn), poll every 15s
+//   - Rebalance on deltas >=0.7% except cap trims and forced exits, poll every 15s
 //     so a VM replacement re-warms in ~3 minutes and the basket is re-established
 //     from live positions (state is read from predicted.gg, never assumed).
 //
@@ -125,18 +125,15 @@ async function step(state) {
     (posList.items ?? []).map((p) => [String(p.symbol), { qty: Number(p.qty ?? 0), qtyText: String(p.qty ?? '0') }]),
   );
 
-  let prices;
-  try {
-    prices = await fetchKrakenPrices(state.symbols);
-  } catch (err) {
-    console.error(`[${new Date().toISOString()}] Kraken failed, cycle skipped: ${err.message}`);
-    return;
-  }
-
   const brake = brakeMultiplier(state, equity);
+  const prices = brake === 0 ? null : await fetchKrakenPrices(state.symbols);
   const plans = [];
   let grossTarget = 0;
   for (const symbol of state.symbols) {
+    if (brake === 0) {
+      if (positions.get(symbol)?.qty > 0) plans.push({ symbol, target: 0 });
+      continue;
+    }
     const price = prices.get(symbol);
     if (!price) continue;
     const last = state.history.get(symbol);
@@ -151,7 +148,7 @@ async function step(state) {
   const grossCap = equity * state.maxGrossFrac;
   const scale = grossTarget > grossCap ? grossCap / grossTarget : 1;
 
-  plans.sort((a, b) => {
+  if (brake !== 0) plans.sort((a, b) => {
     const da = a.target * scale - (positions.get(a.symbol)?.qty ?? 0) * a.price;
     const db = b.target * scale - (positions.get(b.symbol)?.qty ?? 0) * b.price;
     return da - db;
@@ -159,16 +156,17 @@ async function step(state) {
 
   for (const plan of plans) {
     const pos = positions.get(plan.symbol) ?? { qty: 0, qtyText: '0' };
-    const currentValue = pos.qty * plan.price;
+    const currentValue = brake === 0 ? 0 : pos.qty * plan.price;
     const delta = plan.target * scale - currentValue;
-    if (Math.abs(delta) < equity * REBALANCE_FRAC) continue;
+    if (brake !== 0 && currentValue <= equity * state.maxPosFrac &&
+        Math.abs(delta) < equity * REBALANCE_FRAC) continue;
     state.seq += 1;
     const clientOrderId = `mf1.${state.commit8}.${state.seq}`;
     let orderRequest;
     if (delta > 0) {
       orderRequest = {
         client_order_id: clientOrderId, symbol: plan.symbol, asset_class: ASSET_CLASS,
-        side: 'buy', type: 'market', notional: delta.toFixed(2), time_in_force: TIME_IN_FORCE,
+        side: 'buy', type: 'market', notional: (Math.floor(delta * 100) / 100).toFixed(2), time_in_force: TIME_IN_FORCE,
       };
     } else {
       const sellQty = plan.target * scale <= equity * 0.001
@@ -201,19 +199,22 @@ async function main() {
   const symbols = (process.env.TRADE_SYMBOLS ??
     'BTC-USD,ETH-USD,SOL-USD,XRP-USD,ADA-USD,DOGE-USD,LINK-USD,AVAX-USD,DOT-USD,LTC-USD')
     .split(',').map((s) => s.trim()).filter(Boolean);
+  if (new Set(symbols).size !== symbols.length) throw new Error('Duplicate trade symbol');
   const pollSec = Math.max(10, Number(process.env.POLL_INTERVAL_SEC) || 15);
   const maxPosFrac = Math.min(0.06, Math.max(0.01, Number(process.env.MAX_POSITION_FRAC ?? '0.06')));
   const maxGrossFrac = Math.min(0.6, Math.max(0.05, Number(process.env.MAX_GROSS_FRAC ?? '0.60')));
+  if (![pollSec, maxPosFrac, maxGrossFrac].every(Number.isFinite)) throw new Error('Invalid numeric setting');
   const state = {
     baseUrl, apiKey, commit8, symbols, pollSec, maxPosFrac, maxGrossFrac,
-    seq: Math.floor(Date.now() / 1000),
+    seq: Date.now(),
     history: new Map(), dayKey: null, dayStartEquity: 0, flatForDay: false,
   };
   console.log(`BASALT LEDGER starting: symbols=${symbols.join(',')} commit8=${commit8} cap=${maxPosFrac} gross<=${maxGrossFrac} poll=${pollSec}s`);
   while (true) {
+    const started = Date.now();
     try { await step(state); } catch (err) { console.error(`[${new Date().toISOString()}] cycle error: ${err.message}`); }
     if (process.env.ONCE === '1') break;
-    await new Promise((r) => setTimeout(r, pollSec * 1000));
+    await new Promise((r) => setTimeout(r, Math.max(0, pollSec * 1000 - (Date.now() - started))));
   }
 }
 

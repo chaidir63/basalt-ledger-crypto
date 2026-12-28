@@ -19,10 +19,11 @@ long-or-flat (spot only — no leverage, no funding, no liquidation path):
   coins get trimmed.
 - **Daily brakes** (UTC splits): down 2% on the day halves targets, down 4% goes
   flat for the day, up 3% banks the day by cutting targets to a third.
-- **No churn**: rebalance only on deltas of at least 0.7% of equity; sells before buys.
+- **No churn**: rebalance on deltas of at least 0.7% of equity, except for cap trims
+  and forced exits. Sells precede buys.
 - **15-second poll**: after a machine replacement the price history re-warms in
   about 3 minutes, and positions are always read back from predicted.gg, so a
-  restart resumes the same book instead of assuming a flat start.
+  restart reads existing holdings. Daily brake state resets on restart.
 - Every race order carries `client_order_id = mf1.<commit8>.<n>` (repo-to-tape tag).
 
 ## Run
