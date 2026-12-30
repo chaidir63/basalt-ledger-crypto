@@ -120,13 +120,13 @@ function updateSignal(market, price) {
   market.misses = 0;
   samples.push(price);
   if (samples.length > 180) samples.shift();
-  
+
   if (isDot(market.coin)) {
     market.z = 0;
     market.weight = 0;
     return 0;
   }
-  
+
   const recent = samples.slice(-60);
   if (recent.length < 20) {
     market.z = 0;
@@ -168,29 +168,29 @@ async function prices() {
     }
     rows.push({ symbol, price, weight: market.weight, z: market.z });
   }
-  
+
   let trend = 0;
   const btcPrice = rows.find(r => r.symbol === 'BTC-USD')?.price ?? 0;
   if (btcMean > 0 && btcSamples.length >= 20 && btcPrice > 0) {
     trend = btcPrice / btcMean - 1;
   }
-  
+
   let regimeCap = grossCap;
   if (trend < -0.005) regimeCap = 0.20;
   else if (trend < 0) regimeCap = 0.35;
-  
+
   const allZPositive = rows.every(r => r.z > 1);
   if (allZPositive) regimeCap = Math.min(regimeCap, 0.10);
-  
+
   const totalWeight = rows.reduce((s, r) => s + r.weight, 0);
   const scale = totalWeight > 0 ? Math.min(1, regimeCap / totalWeight) : 0;
-  
+
   for (const row of rows) {
     row.weight *= scale;
     row.trend = trend;
     row.regimeCap = regimeCap;
   }
-  
+
   return rows;
 }
 
@@ -213,7 +213,7 @@ function rebalance(positions, rows, equity, multiplier) {
     if (holdings.has(position.symbol)) throw new Error('Duplicate position');
     holdings.set(position.symbol, qtyText);
   }
-  
+
   const threshold = equity * 0.015;
   const regimeCap = rows[0]?.regimeCap ?? grossCap;
   const limit = Math.max(0, equity * regimeCap * multiplier);
@@ -228,7 +228,7 @@ function rebalance(positions, rows, equity, multiplier) {
     const qtyText = holdings.get(row.symbol) ?? '0';
     const value = Number(qtyText) * row.price;
     if (!row.price && holdings.has(row.symbol)) unpriced = true;
-    
+
     const target = equity * row.weight * multiplier;
     if (target <= 1e-9) {
       if (Number(qtyText) > 0) sells.push({ symbol: row.symbol, side: 'sell', qty: qtyText, delta: value });
@@ -247,10 +247,10 @@ function rebalance(positions, rows, equity, multiplier) {
       budget -= amount;
     }
   }
-  
+
   sells.sort((a, b) => b.delta - a.delta);
   buys.sort((a, b) => b.delta - a.delta);
-  
+
   const orders = [];
   for (const s of sells) {
     if (orders.length >= 6) break;
@@ -260,48 +260,47 @@ function rebalance(positions, rows, equity, multiplier) {
     if (orders.length >= 6) break;
     orders.push(b);
   }
-  
+
   return orders;
 }
 
 async function cycle() {
   if (Date.now() < cooldownUntil) return;
-  
+
   const [account, book, feed] = await Promise.allSettled([venue('account'), venue('positions'), prices()]);
   if (account.status === 'rejected') throw account.reason;
   const raw = account.value.equity;
   const equity = Number(raw);
   if (raw == null || !String(raw).trim() || !Number.isFinite(equity)) throw new Error('Invalid equity');
-  
+
   const [brake, multiplier] = dailyBrake(equity);
-  
+
   if (book.status === 'rejected') throw book.reason;
   if (feed.status === 'rejected') throw feed.reason;
-  
+
   const snapshot = book.value;
   const positions = snapshot.items ?? snapshot.positions ?? snapshot;
   if (!Array.isArray(positions)) throw new Error('Invalid positions snapshot');
-  
+
   const orders = rebalance(positions, feed.value, equity, multiplier);
-  
+
   next = Math.max(Date.now(), next);
   for (const { delta, ...order } of orders) {
     if (isBlacklisted(order.symbol)) continue;
-    // Per-symbol 30m cooldown caps churn at <=432 orders/day; brake-flat exits exempt.
     if (multiplier > 0 && Date.now() - (state.lastOrder[order.symbol] ?? 0) < 1800000) continue;
     state.lastOrder[order.symbol] = Date.now();
     saveState();
     const id = 'mf1.' + commit + '.' + next++;
-    const log = { ...order, id, equity, brake, trend: feed.value[0]?.trend ?? 0, regimeCap: feed.value[0]?.regimeCap ?? grossCap };
+    const logObj = { ...order, id, equity, brake, trend: feed.value[0]?.trend ?? 0, regimeCap: feed.value[0]?.regimeCap ?? grossCap };
     try {
       const response = await venue('orders', {
         ...order, asset_class: 'crypto', type: 'market', time_in_force: 'gtc', client_order_id: id,
       }, order.symbol);
       const result = response.order ?? response;
-      console.log(JSON.stringify({ ...log, status: result.status ?? 'unknown', filled: result.filled_qty ?? result.filled ?? null }));
+      console.log(JSON.stringify({ ...logObj, status: result.status ?? 'unknown', filled: result.filled_qty ?? result.filled ?? null }));
     } catch (error) {
       if (error.message === 'HTTP 429') break;
-      console.error(JSON.stringify({ ...log, status: 'error', filled: null, error: error.message }));
+      console.error(JSON.stringify({ ...logObj, status: 'error', filled: null, error: error.message }));
     }
   }
 }
