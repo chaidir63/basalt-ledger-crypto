@@ -9,7 +9,7 @@ if (!/^[0-9a-f]{8}$/i.test(commit ?? '')) throw new Error('RACE_COMMIT8 must be 
 const base = (env.PREDICTED_API_URL || env.CT_API_URL || 'https://api.predicted.gg').replace(/[/]+$/, '');
 
 const stateFile = env.BOT_STATE_FILE || './bot-state.json';
-let state = { day: null, open: 0, stopped: false, blacklist: {}, lastOrder: {} };
+let state = { day: null, open: 0, stopped: false, blacklist: {}, lastOrder: {}, samples: {} };
 try {
   if (existsSync(stateFile)) {
     const raw = readFileSync(stateFile, 'utf8');
@@ -66,8 +66,55 @@ const isDot = c => c === 'DOT';
 
 const markets = new Map();
 for (const coin of coins) {
-  markets.set(coin + '-USD', { coin, samples: [], misses: 0, z: 0, weight: 0 });
+  markets.set(coin + '-USD', { coin, samples: [], times: [], misses: 0, z: 0, weight: 0 });
 }
+
+function persistSamples() {
+  const now = Date.now();
+  const cutoff = now - 2 * 3600 * 1000;
+  const out = {};
+  for (const [symbol, market] of markets) {
+    const s = market.samples, t = market.times;
+    if (!s.length) continue;
+    const pair = [];
+    for (let i = 0; i < s.length; i++) {
+      const ts = Number(t[i]), p = Number(s[i]);
+      if (!Number.isFinite(ts) || !Number.isFinite(p) || !Number.isFinite(p - ts)) continue;
+      if (ts < cutoff) continue;
+      pair.push([ts, p]);
+    }
+    pair.length > 180 && pair.splice(0, pair.length - 180);
+    if (pair.length) out[symbol] = pair;
+  }
+  state.samples = out;
+}
+
+function loadSamples() {
+  const raw = state.samples;
+  if (!raw || typeof raw !== 'object') return;
+  const now = Date.now();
+  const cutoff = now - 2 * 3600 * 1000;
+  for (const [symbol, pairArr] of Object.entries(raw)) {
+    const market = markets.get(symbol);
+    if (!market || !Array.isArray(pairArr)) continue;
+    const prices = [], times = [];
+    for (const entry of pairArr) {
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const ts = Number(entry[0]), p = Number(entry[1]);
+      if (!Number.isFinite(ts) || !Number.isFinite(p) || !Number.isFinite(p - ts)) continue;
+      if (ts < cutoff) continue;
+      if (p <= 0) continue;
+      prices.push(p);
+      times.push(ts);
+    }
+    prices.length > 180 && prices.splice(0, prices.length - 180);
+    times.length > 180 && times.splice(0, times.length - 180);
+    market.samples = prices;
+    market.times = times;
+  }
+}
+
+loadSamples();
 
 let cooldownUntil = 0;
 let next = 0;
@@ -112,14 +159,15 @@ function venue(path, order, symbol) {
 }
 
 function updateSignal(market, price) {
-  const { samples } = market;
+  const { samples, times } = market;
   if (!price) {
-    if (++market.misses >= 4) samples.length = 0;
+    if (++market.misses >= 4) { samples.length = 0; times.length = 0; }
     return 0;
   }
   market.misses = 0;
   samples.push(price);
-  if (samples.length > 180) samples.shift();
+  times.push(Date.now());
+  if (samples.length > 180) { samples.shift(); times.shift(); }
 
   if (isDot(market.coin)) {
     market.z = 0;
@@ -268,6 +316,10 @@ async function cycle() {
   if (Date.now() < cooldownUntil) return;
 
   const [account, book, feed] = await Promise.allSettled([venue('account'), venue('positions'), prices()]);
+
+  persistSamples();
+  saveState();
+
   if (account.status === 'rejected') throw account.reason;
   const raw = account.value.equity;
   const equity = Number(raw);

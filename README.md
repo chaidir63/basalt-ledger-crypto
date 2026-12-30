@@ -38,4 +38,4 @@ export RACE_COMMIT8="$(git rev-parse HEAD | cut -c1-8)"
 node node/bot.mjs
 ```
 
-Set `TRADE_SYMBOLS`, `POLL_INTERVAL_SEC` (min 60), `MAX_POSITION_FRAC` (max 0.06), `MAX_GROSS_FRAC` (max 0.60), `ONCE=1` for single cycle. State persists in `bot-state.json` (override with `BOT_STATE_FILE`).
+Set `TRADE_SYMBOLS`, `POLL_INTERVAL_SEC` (min 60), `MAX_POSITION_FRAC` (max 0.06), `MAX_GROSS_FRAC` (max 0.60), `ONCE=1` for single cycle. State persists in `bot-state.json` (override with `BOT_STATE_FILE`), including price samples so warmup survives restarts.

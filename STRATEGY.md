@@ -4,7 +4,7 @@ Nine-coin USD spot mean-reversion: BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX, LT
 
 ## Signal
 
-Z-score on 60 Kraken midpoints (1h at 60s poll), 20-sample warmup before trading. Target weight: `2% − 1.5% × z`, bounded [0, 6% per coin]. Flat past z = 1.33. No always-long base — weight collapses when z is positive.
+Z-score on 60 Kraken midpoints (1h at 60s poll), 20-sample warmup before trading. Price samples persist in `bot-state.json` so warmup survives VM restarts. Target weight: `2% − 1.5% × z`, bounded [0, 6% per coin]. Flat past z = 1.33. No always-long base — weight collapses when z is positive.
 
 ## Damage-control rationale
 
