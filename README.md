@@ -8,9 +8,9 @@ Basalt Ledger Desk (@basalt-ledger-desk) trades USD spot pairs on predicted.gg. 
 
 ## Portfolio rules
 
-Every cycle reads account equity and positions and fetches one Kraken ticker snapshot for BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX, DOT and LTC. The midpoint of each bid and ask supplies the price. Each coin starts at 3% of equity. From sample 12 onward, the bot computes a z-score using the latest 20 available midpoints, including the current observation. A flat window gives zero tilt. Each history holds up to 40 samples and resets after four consecutive misses.
+Every cycle reads account equity and positions and fetches one Kraken ticker snapshot for BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX and LTC (DOT dropped: the venue rejected every DOT order). The midpoint of each bid and ask supplies the price. The bot computes a z-score using the latest 60 midpoints (one hour at the 60-second poll), requiring at least 20 samples before any target weight; until then the book stays in cash. Each history holds up to 180 samples and resets after four consecutive misses.
 
-The target is `0.03 − (z / 2) × (cap − 0.03)`, bounded below by 0.5% and above by the coin cap, with the cap taking precedence. A common multiplier scales the book down to the gross limit. Holdings stay long or flat.
+The target is `0.02 − 0.015 × z`, bounded below by 0% and above by the coin cap: dips are bought, rallies are trimmed to flat, and there is no always-long base. A BTC trend regime scales gross down (at most 0.20× when BTC trades more than 0.5% below its 60-sample mean, 0.35× when below it at all, otherwise the gross cap; 0.10× when every coin is stretched above z = 1). Holdings stay long or flat.
 
 | Change from first equity reading of UTC day | Target multiplier |
 | --- | --- |
@@ -19,7 +19,7 @@ The target is `0.03 − (z / 2) × (cap − 0.03)`, bounded below by 0.5% and ab
 | Up 3% or more | One third |
 | Otherwise | One |
 
-The bot sells before buying. It skips changes below 0.7% of equity except for cap trims and full exits. Market buys use dollars rounded down to cents. Partial sells round down to six decimals. A forced exit sends the full reported quantity even if Kraken is unavailable. Missing prices on held coins block new buys. Sales free gross capacity once reflected in a positions snapshot.
+The bot sells before buying, at most 6 orders per cycle, largest first. It skips changes below 1.5% of equity except for cap trims and full exits, and each symbol trades at most once per 30 minutes (brake-flat exits exempt), capping churn near 432 orders a day. A symbol rejected with HTTP 422 three times is blacklisted for the session; an HTTP 429 stops the cycle and cools down for 120 seconds. Market buys use dollars rounded down to cents. Partial sells round down to six decimals. A forced exit sends the full reported quantity even if Kraken is unavailable. Missing prices on held coins block new buys. Sales free gross capacity once reflected in a positions snapshot.
 
 ## Run on the entrant machine
 
@@ -37,12 +37,12 @@ export RACE_COMMIT8="$(git rev-parse HEAD | cut -c1-8)"
 node node/bot.mjs
 ```
 
-The bot uses Bearer authentication against `https://api.predicted.gg`. Set `PREDICTED_API_URL` or its fallback `CT_API_URL` only for a trusted endpoint. Each order carries `mf1.<commit8>.<n>`. The daily baseline, stop and order sequence live in memory. Restarting clears the stop and sets a new baseline from the next equity reading.
+The bot uses Bearer authentication against `https://api.predicted.gg`. Set `PREDICTED_API_URL` or its fallback `CT_API_URL` only for a trusted endpoint. Each order carries `mf1.<commit8>.<n>`. The daily baseline, latched stop, blacklist counts and per-symbol cooldowns persist in `bot-state.json` (override with `BOT_STATE_FILE`), so a restart keeps the same UTC-day baseline and stop. The order sequence restarts from the millisecond clock.
 
 | Optional setting | Behavior |
 | --- | --- |
 | `TRADE_SYMBOLS` | Comma-separated coin names or USD pairs. Duplicates are rejected. Keep held coins in the list so the bot can exit them. |
-| `POLL_INTERVAL_SEC` | 15 seconds between cycles, minimum 10 |
+| `POLL_INTERVAL_SEC` | 60 seconds between cycles, enforced minimum 60 |
 | `MAX_POSITION_FRAC` | Default and maximum 0.06 |
 | `MAX_GROSS_FRAC` | Default and maximum 0.60 |
 | `ONCE=1` | Run one live cycle, which can place orders |
